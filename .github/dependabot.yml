@@ -1,0 +1,22 @@
+version: 2
+updates:
+  # This repo holds the org's reusable workflows, so it owns the real action
+  # pins -- every other repo just calls these. Configuring github-actions here
+  # is what actually keeps the fleet patched; adding it only to the callers
+  # would update almost nothing.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 10
+    groups:
+      actions:
+        patterns: ["*"]
+    ignore:
+      # The pinned actions are ~3 majors stale (checkout v4 vs v7, setup-node v4
+      # vs v7, upload-artifact v4 vs v7), and every caller references these
+      # workflows unpinned at @main -- so a major bump lands everywhere at once
+      # with no staging. Take patch/minor automatically; schedule the major
+      # sweep deliberately, then drop this ignore.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
