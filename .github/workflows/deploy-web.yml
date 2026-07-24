@@ -22,6 +22,13 @@ on:
       tag:
         type: string
         default: ""
+      artifact-name:
+        description: >-
+          Asset name prefix identifying which zip to deploy. Only needed when a
+          single release can carry more than one site zip (i.e. a monorepo). Left
+          empty, the release must contain exactly one zip or the deploy aborts.
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -47,15 +54,31 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           TAG: ${{ steps.t.outputs.tag }}
+          ART: ${{ inputs.artifact-name }}
         run: |
           set -euo pipefail
           rm -rf artifacts && mkdir -p artifacts
           json=$(curl -sf -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
             "https://api.github.com/repos/$REPO/releases/tags/$TAG")
           sel='.assets[] | select(.name|endswith(".zip"))'
-          name=$(echo "$json" | jq -r "$sel | .name" | head -n1)
-          url=$(echo "$json" | jq -r "$sel | .url" | head -n1)
-          if [ -z "$name" ] || [ "$name" = "null" ]; then echo "::error::No .zip asset in $TAG"; exit 1; fi
+          if [ -n "$ART" ]; then
+            sel="$sel | select(.name|startswith(\"$ART\"))"
+          fi
+          # Never "head -n1" a multi-match: with one release carrying several site
+          # zips that silently deploys an arbitrary app to a live vhost. Abort and
+          # make the caller disambiguate with artifact-name instead.
+          names=$(echo "$json" | jq -r "$sel | .name")
+          count=$(printf '%s' "$names" | grep -c . || true)
+          if [ "$count" -eq 0 ]; then
+            echo "::error::No .zip asset in $TAG${ART:+ matching '$ART'}"; exit 1
+          fi
+          if [ "$count" -gt 1 ]; then
+            echo "::error::$count .zip assets in $TAG${ART:+ matching '$ART'} -- pass artifact-name to disambiguate:"
+            echo "$names" | sed 's/^/::error::  /'
+            exit 1
+          fi
+          name="$names"
+          url=$(echo "$json" | jq -r "$sel | .url")
           curl -sfL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" "$url" -o "artifacts/$name"
           echo "Downloaded $name ($(stat -c%s "artifacts/$name") bytes)"
 
