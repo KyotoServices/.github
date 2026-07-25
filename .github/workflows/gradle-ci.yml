@@ -62,3 +62,17 @@ jobs:
         run: |
           chmod +x ./gradlew
           ./gradlew ${{ inputs.build-task }} --no-daemon --stacktrace
+
+      # Gradle's console reporter prints only the exception class and source line;
+      # the actual failure message lives in the HTML/XML reports. Without these the
+      # only way to diagnose a red test run is to reproduce it locally.
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            main/**/build/reports/tests/**
+            main/**/build/test-results/**
+          retention-days: 14
+          if-no-files-found: ignore
