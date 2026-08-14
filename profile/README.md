@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/play.kyotopvp.com-Java_1.8_–_1.21-f3f4f6?style=flat-square&labelColor=08080b&color=141419" alt="Server IP: play.kyotopvp.com">
+  <img src="https://img.shields.io/badge/play.kyotopvp.com-Java_1.7_–_26.2-f3f4f6?style=flat-square&labelColor=08080b&color=141419" alt="Server IP: play.kyotopvp.com">
 </p>
 
 ---
