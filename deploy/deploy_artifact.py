@@ -41,6 +41,9 @@ def _deploy_one(target: dict, jar: str | None, plugin: str, log_pattern: str,
             kd.upload_file_with_backup(ssh, jar, remote_path)
             kd.remove_stale_plugin_jars(ssh, remote_dir, os.path.basename(jar), name_glob)
         container = kd.resolve_container(ssh, kd.extract_uuid(remote_dir), fallback=fallback)
+        # Truncate before restarting: without a baseline the wait below can be satisfied by the
+        # PREVIOUS boot's enable line and green-light an artifact that never loaded.
+        kd.truncate_log(ssh, log_path)
         kd.restart_container(ssh, container)
         return kd.wait_for_log_match(ssh, log_path, log_pattern,
                                      f"'{log_pattern}' in {log_path}")

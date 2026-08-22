@@ -155,13 +155,54 @@ def upload_dir_with_backup(ssh, local_dir: str, remote_dir: str) -> None:
         sftp.close()
 
 
+def truncate_log(ssh, log_path: str) -> None:
+    """Zero a remote log so a later match cannot have come from a previous boot.
+
+    Call this immediately before whatever restarts the server. A restart request returns as soon
+    as the stop is queued, while the old process is still shutting down and has not yet rolled
+    its log, so the PREVIOUS boot's "Enabling <Plugin>" line would otherwise satisfy the wait on
+    its very first poll and report an artifact that never loaded as deployed. Successful-enable
+    lines are only written during startup, so a truncated log cannot contain a stale one.
+    """
+    # check=False: a momentarily-missing log must not abort an otherwise-fine deploy.
+    run(ssh, f': > "{log_path}"', check=False)
+
+
+def log_size(ssh, log_path: str) -> int:
+    """Current byte length of a remote log, for use as a 'since' marker."""
+    _, out, _ = run(ssh, f'stat -c %s "{log_path}" 2>/dev/null || echo 0', check=False)
+    for line in reversed(out.strip().splitlines()):
+        if line.strip().isdigit():
+            return int(line.strip())
+    return 0
+
+
 def wait_for_log_match(ssh, log_path: str, grep_pattern: str, description: str,
-                       timeout_seconds: int = 150, poll_interval: int = 10) -> bool:
+                       timeout_seconds: int = 150, poll_interval: int = 10,
+                       since_offset: int | None = None) -> bool:
+    """Poll a remote log with `grep -ia` until grep_pattern matches, or timeout.
+
+    `-a` is load-bearing: a log that picked up a NUL byte (any plugin printing raw section-sign
+    colour codes can do it) makes grep treat the file as binary, so it reports "binary file
+    matches" on stderr and prints NOTHING to stdout - a real match goes invisible and a healthy
+    deploy is reported as failed.
+
+    Pass `since_offset` (from `log_size`, taken before the restart) to scope the match to bytes
+    written after that point. Callers that `truncate_log` before restarting do not need it; one
+    that does neither can match a line from the boot it just replaced.
+    """
     _print(f"    waiting up to {timeout_seconds}s for: {description}...")
     deadline = time.time() + timeout_seconds
     while time.time() < deadline:
         time.sleep(poll_interval)
-        _, out, _ = run(ssh, f'grep -i "{grep_pattern}" "{log_path}" | tail -n 5', check=False)
+        source = f'"{log_path}"'
+        if since_offset and log_size(ssh, log_path) >= since_offset:
+            # tail -c +N is 1-indexed on bytes, hence offset + 1. An offset past EOF means the
+            # log rolled under us, so everything in it is newer than the marker: use the file.
+            source = f'tail -c +{since_offset + 1} "{log_path}" 2>/dev/null |'
+            _, out, _ = run(ssh, f'{source} grep -ia "{grep_pattern}" | tail -n 5', check=False)
+        else:
+            _, out, _ = run(ssh, f'grep -ia "{grep_pattern}" {source} | tail -n 5', check=False)
         if out.strip():
             _print(f"    OK: {description}")
             return True
@@ -169,9 +210,11 @@ def wait_for_log_match(ssh, log_path: str, grep_pattern: str, description: str,
     return False
 
 
-def grep_log_for_enable(ssh, log_path: str, plugin_name: str, timeout_seconds: int = 150) -> bool:
+def grep_log_for_enable(ssh, log_path: str, plugin_name: str, timeout_seconds: int = 150,
+                        since_offset: int | None = None) -> bool:
     return wait_for_log_match(ssh, log_path, f"Enabling {plugin_name}",
-                              f"'Enabling {plugin_name}' in {log_path}", timeout_seconds)
+                              f"'Enabling {plugin_name}' in {log_path}", timeout_seconds,
+                              since_offset=since_offset)
 
 
 def restore_latest_backup(ssh, remote_path: str) -> bool:

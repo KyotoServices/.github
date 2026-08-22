@@ -73,6 +73,11 @@ def main() -> None:
                 kd.run(ssh, f'mkdir -p "$(dirname "{dest}")" && cp -a "{extracted}" "{dest}"')
             kd.run(ssh, f'chmod +x "{dest}/bin/"* 2>/dev/null; rm -f "{remote_tar}"; rm -rf "{staging}"', check=False)
 
+        # Mark the log before restarting so the readiness wait below cannot be satisfied by a
+        # line from the run we are replacing. A service log is appended to across restarts and is
+        # not ours to truncate, so this uses a byte offset rather than zeroing the file.
+        log_offset = kd.log_size(ssh, args.log_path) if (args.log_path and args.log_ready) else None
+
         kd.restart_service(ssh, args.service_name)
 
         status, out, _ = kd.run(ssh, f"sudo systemctl is-active {args.service_name}", check=False)
@@ -81,7 +86,9 @@ def main() -> None:
         kd._print(f"    {args.service_name} is active")
 
         if args.log_path and args.log_ready:
-            if not kd.wait_for_log_match(ssh, args.log_path, args.log_ready, f"'{args.log_ready}' in {args.log_path}"):
+            if not kd.wait_for_log_match(ssh, args.log_path, args.log_ready,
+                                         f"'{args.log_ready}' in {args.log_path}",
+                                         since_offset=log_offset):
                 sys.exit(f"Did not see '{args.log_ready}' in {args.log_path}")
 
         if args.http_check:
