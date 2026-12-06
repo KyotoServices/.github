@@ -192,6 +192,12 @@ These are configured in the GitHub UI, not in files:
    The reusable workflows fall back to `GITHUB_TOKEN` when the secret is absent,
    so the other repos build without it.
 
+   Web-StatusPage checks out Web-Shared with a read-only deploy key. Its private
+   key is stored as `SIBLING_SSH_KEY` in Web-StatusPage's Actions and Dependabot
+   secrets. CheatBreaker's Dependabot builds use a separate read-only deploy key
+   for KyotoCore-MC under the same secret name. Rotate each key on its source
+   repository and update the corresponding consumer secrets.
+
 ## Troubleshooting
 
 - **`Not Found - .../repos#get-a-repository`** at a checkout step → `SIBLING_TOKEN`

@@ -19,6 +19,9 @@ on:
       SIBLING_TOKEN:
         description: "Token with read access to Web-Shared (omit for public repos)"
         required: false
+      SIBLING_SSH_KEY:
+        description: "Read-only deploy key for Web-Shared"
+        required: false
 
 permissions:
   contents: read
@@ -43,6 +46,8 @@ jobs:
           repository: KyotoServices/Web-Shared
           path: Web-Shared
           token: ${{ secrets.SIBLING_TOKEN || github.token }}
+          ssh-key: ${{ secrets.SIBLING_SSH_KEY }}
+          persist-credentials: false
 
       - name: Set up Node ${{ inputs.node-version }}
         uses: actions/setup-node@v4

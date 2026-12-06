@@ -23,6 +23,9 @@ on:
       SIBLING_TOKEN:
         description: "Token with read access to the sibling repo (omit for public repos)"
         required: false
+      SIBLING_SSH_KEY:
+        description: "Read-only deploy key for the sibling repo"
+        required: false
 
 permissions:
   contents: read
@@ -47,6 +50,8 @@ jobs:
           repository: ${{ inputs.sibling-repo }}
           path: ${{ inputs.sibling-path }}
           token: ${{ secrets.SIBLING_TOKEN || github.token }}
+          ssh-key: ${{ secrets.SIBLING_SSH_KEY }}
+          persist-credentials: false
 
       - name: Set up JDK ${{ inputs.java-version }}
         uses: actions/setup-java@v4
