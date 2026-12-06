@@ -177,10 +177,8 @@ These are configured in the GitHub UI, not in files:
 
    > **Plan note:** organization-level Actions secrets **cannot be used by private
    > repos on the Free plan**, so `SIBLING_TOKEN` is set as a **per-repo** secret
-   > on those 4 repos (not org-wide). It currently holds a fine-grained PAT
-   > **`kyoto-ci-sibling-read`** (resource owner `KyotoServices`, Contents+Metadata
-   > read-only on `KyotoCore-MC` + `Web-Shared`) that **expires `2026-07-16`** —
-   > regenerate it and re-set the 4 secrets before then or those CI/deploy runs break.
+   > on those 4 repos. When rotating it, grant read-only Contents and Metadata
+   > access to the required sibling and update each repository's Actions secret.
 
    ```bash
    # per-repo (Free plan):
@@ -192,11 +190,11 @@ These are configured in the GitHub UI, not in files:
    The reusable workflows fall back to `GITHUB_TOKEN` when the secret is absent,
    so the other repos build without it.
 
-   Web-StatusPage checks out Web-Shared with a read-only deploy key. Its private
-   key is stored as `SIBLING_SSH_KEY` in Web-StatusPage's Actions and Dependabot
-   secrets. CheatBreaker's Dependabot builds use a separate read-only deploy key
-   for KyotoCore-MC under the same secret name. Rotate each key on its source
-   repository and update the corresponding consumer secrets.
+   All four Angular apps and CheatBreaker have a per-consumer, read-only deploy
+   key stored as the Dependabot secret `SIBLING_SSH_KEY` for bot-triggered CI.
+   The Angular keys read Web-Shared, and CheatBreaker's reads KyotoCore-MC.
+   Web-StatusPage also stores its key as an Actions secret for push and release
+   builds. Rotate a key on its source repository and update its consumer's secrets.
 
 ## Troubleshooting
 
