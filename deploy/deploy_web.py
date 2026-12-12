@@ -1,73 +1,79 @@
-#!/usr/bin/env python3
-"""Deploy a pre-built static site zip to an nginx web root.
-
-Unzips the release artifact locally, uploads it to /var/www/<domain> (with a
-timestamped backup of the previous deploy), runs `nginx -t`, reloads nginx, and
-optionally curls the site. With --rollback it restores the newest backup.
-
-Credentials come from KYOTO_CREDS_FILE (see kyoto_deploy.py).
-"""
-
-from __future__ import annotations
+"""Ship a complete static or server-rendered web application."""
 
 import argparse
-import glob
-import os
-import sys
+from pathlib import Path, PurePosixPath
+import re
 import tempfile
+import time
 import zipfile
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import kyoto_deploy as kd
+import kyoto_deploy as release
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--host", required=True)
-    ap.add_argument("--web-dir", required=True, help="remote nginx root, e.g. /var/www/stats.kyotopvp.com")
-    ap.add_argument("--artifact", help="local .zip of the built site (required unless --rollback)")
-    ap.add_argument("--domain", default=None, help="optional Host header for a curl smoke test")
-    ap.add_argument("--rollback", action="store_true")
-    args = ap.parse_args()
+def web_root(root, ssr):
+    expected = ["browser/index.csr.html", "server/server.mjs"] if ssr else ["index.html"]
+    candidates = [root] + [p for p in root.iterdir() if p.is_dir()]
+    matches = [p for p in candidates if all((p / name).is_file() for name in expected)]
+    if len(matches) != 1:
+        raise ValueError("Release archive is incomplete or ambiguous for this site")
+    return matches[0]
 
-    ssh = kd.connect(args.host)
-    try:
-        if args.rollback:
-            _, out, _ = kd.run(ssh, f"ls -1dt {args.web_dir}.bak-* 2>/dev/null | head -n1", check=False)
-            bak = out.strip()
-            if not bak:
-                sys.exit(f"No backup found for {args.web_dir}")
-            kd.run(ssh, f'rm -rf "{args.web_dir}" && cp -a "{bak}" "{args.web_dir}"')
-            kd._print(f"    restored {args.web_dir} from {bak}")
-        else:
-            if not args.artifact:
-                sys.exit("--artifact is required unless --rollback")
-            zips = sorted(glob.glob(args.artifact))
-            if not zips:
-                sys.exit(f"No artifact matched {args.artifact}")
-            with tempfile.TemporaryDirectory() as tmp:
-                with zipfile.ZipFile(zips[0]) as zf:
-                    zf.extractall(tmp)
-                # if the zip wrapped everything in a single dir, descend into it
-                entries = [e for e in os.listdir(tmp) if not e.startswith(".")]
-                src = os.path.join(tmp, entries[0]) if len(entries) == 1 and os.path.isdir(os.path.join(tmp, entries[0])) else tmp
-                if not os.path.exists(os.path.join(src, "index.html")):
-                    src = tmp  # fall back to root if index.html isn't in the single subdir
-                kd.upload_dir_with_backup(ssh, src, args.web_dir)
 
-        kd.run(ssh, "sudo nginx -t")
-        kd.run(ssh, "sudo systemctl reload nginx")
-        kd._print("    nginx reloaded")
+def deploy(args, site, source):
+    unit = site.get("unit")
+    domain = args.domain
 
-        if args.domain:
-            _, code, _ = kd.run(
-                ssh, f"curl -s -o /dev/null -w '%{{http_code}}' -H 'Host: {args.domain}' http://localhost/",
-                check=False)
-            kd._print(f"    curl {args.domain} -> {code.strip()}")
+    def prepare(kd, ssh, stage):
+        files = ["browser/index.csr.html", "server/server.mjs"] if unit else ["index.html"]
+        for name in files:
+            kd.run(ssh, f"test -s {stage}/{name}")
+        kd.run(ssh, f"nginx -t && chmod -R a+rX {stage}")
 
-        kd._print(f"\n{'Rolled back' if args.rollback else 'Deployed'} {args.web_dir} on {args.host}")
-    finally:
-        ssh.close()
+    def verify(kd, ssh):
+        if unit:
+            kd.restart_service(ssh, unit)
+            pid = release.stable_pid(kd, ssh, unit)
+            for _ in range(30):
+                code, _, _ = kd.run(ssh, f"set -o pipefail; curl -fsS --max-time 5 -H 'Host: {domain}' "
+                                     f"http://127.0.0.1:{site['port']}/ | grep 'ng-server-context' >/dev/null",
+                                     check=False)
+                if not code:
+                    break
+                time.sleep(1)
+            else:
+                raise RuntimeError("SSR did not become ready")
+        kd.run(ssh, "nginx -t && systemctl reload nginx")
+        marker = "ng-server-context" if unit else "<html"
+        kd.run(ssh, f"set -o pipefail; curl -fsSL --max-time 15 --resolve {domain}:443:127.0.0.1 "
+                    f"https://{domain}/ | grep -i '{marker}' >/dev/null")
+        if unit and release.stable_pid(kd, ssh, unit) != pid:
+            raise RuntimeError("SSR process restarted during verification")
+
+    release.release_tree(args.host, args.web_dir, source, prepare, verify)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--host", required=True)
+    parser.add_argument("--web-dir", required=True)
+    parser.add_argument("--artifact")
+    parser.add_argument("--domain")
+    parser.add_argument("--rollback", action="store_true")
+    args = parser.parse_args()
+    site = release.approved("sites", args.web_dir, args.host)
+    actual = PurePosixPath(args.web_dir).name
+    args.domain = args.domain or actual
+    if args.domain != actual or not re.fullmatch("[A-Za-z0-9.-]+", actual):
+        parser.error("Domain differs from the installed site")
+    if args.rollback:
+        return deploy(args, site, None)
+    with tempfile.TemporaryDirectory() as tmp:
+        with zipfile.ZipFile(release.single(args.artifact)) as archive:
+            for name in archive.namelist():
+                if PurePosixPath(name).is_absolute() or ".." in PurePosixPath(name).parts or "\\" in name:
+                    raise ValueError("Unexpected archive path")
+            archive.extractall(tmp)
+        deploy(args, site, web_root(Path(tmp), bool(site.get("unit"))))
 
 
 if __name__ == "__main__":

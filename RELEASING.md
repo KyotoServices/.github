@@ -103,61 +103,40 @@ imperative mood ("Add X", "Fix Y") for the cleanest notes.
 
 ## Deploying (CD)
 
-Once a release is **Published**, its artifact is shipped to the servers
-automatically. Cloud runners can't reach the `10.147.18.x` network, so deploys
-run on a **self-hosted runner** (`kyoto-dev-us`, org-level, on dev-us) — it's the
-"build server". The deploy logic lives once in this repo under
-[`deploy/`](deploy) + the reusable workflows below; each project has a thin
-[`deploy.yml`](../KyotoSurvivalGames-MC/.github/workflows/deploy.yml) caller.
+Publishing a release triggers its deploy workflow. A workflow dispatch can
+also request a specific tag. Keep publishing on hold until a self-hosted
+runner is registered, has tested access to each target, and has completed
+a supervised rollback. A successful cloud build alone cannot verify CD.
 
-**Triggers** (every `deploy.yml`):
-- `release: { types: [published] }` — **auto-deploys on Publish.** Because releases
-  are created as drafts, *publishing* is the deliberate human step, i.e. the gate.
-- `workflow_dispatch` — manual: Actions → **Deploy** → Run workflow → enter the tag
-  (`gh workflow run deploy.yml -R KyotoServices/<repo> -f tag=vX.Y.Z`).
+### Install and rehearse the controller
 
-> **Why publish = gate:** enforced Environment *required-reviewer* approvals need a
-> paid plan for private repos, so on Free the Publish click is the approval. To add
-> a real popup approval later: upgrade plan → set required reviewers on the `dev`
-> (and `production`) environment.
+Run `python -B -m unittest discover -s deploy` here first. Install the files
+in `deploy/` together on the offline runner in `/opt/kyoto-deploy/`. Beside
+them, provision a private, administrator-owned `private/` directory with
+the reviewed shared `kyoto_deploy.py` and generated `inventory.json`.
+The private tools checkout supplies `release_inventory.py`. Keep inventory,
+host addresses, panel identifiers, access keys and credentials out of this
+public repository. Restrict the runner to approved private repositories.
+Use the runner's protected credential source via `KYOTO_CREDS_FILE`. Verify
+the service identity can reach the hosts before enabling jobs.
 
-**Archetypes** (reusable workflows in [`.github/workflows/`](.github/workflows)):
+| Type | Inputs and validation | Recovery |
+|---|---|---|
+| Plugins | Require the exact approved destination set, one versioned jar and one existing installation per target. Verify the staged SHA-256 on every host before activation. The shared library checks test holds, pauses scaling, uses Pelican and leaves stopped pool members stopped. Active targets must finish startup with the required plugin markers. | `--inspect` reports the installed SHA-256. Supply `--rollback --from-sha256 DIGEST` with the same plugin and destinations. This verifies the saved file and restores its original name on matching targets only. |
+| Services | Require an approved host, install path and complete installDist archive. Verify the running process stays stable and returns the expected session response or fresh bot integration messages. | `--rollback` stages a copy of the most recent backup. A failed health check triggers restoration and fails the job. |
+| Sites | Require the configured host and web root. Static archives include index.html. SSR archives must include browser/index.csr.html and server/server.mjs. The SSR unit and nginx route must both serve rendered HTML. | Directory recovery follows the service procedure. Keep the nginx and systemd configuration under separate management. |
 
-| Archetype | Workflow | Deploys | Verifies |
-|-----------|----------|---------|----------|
-| Paper / Velocity plugins | `deploy-pelican.yml` | jar → Pelican `plugins/` (uploads, backs up old, restarts container) | `Enabling <plugin>` (Paper) / `Loaded plugin <name>` (Velocity) in `latest.log` |
-| systemd services | `deploy-service.yml` | installDist `.tar.gz` → extract/sync + `systemctl restart` | `is-active` + HTTP liveness or a "ready" log line |
-| static sites | `deploy-web.yml` | site `.zip` → `/var/www/<domain>` + `nginx -t` && reload | optional curl |
+Use `--rollback` in place of `--artifact`. Preserve the other destination
+arguments. For a plugin failure inspect all targets first. Restore the digest
+of the failed build, then check the resulting console and version on each
+running target. A staged spare needs its first startup verified separately.
+Legacy installations have no checksum-bound rollback record until their
+first successful swap. A partial rollout must be reconciled before promotion.
 
-- **Fan-out:** `deploy-pelican.yml` takes a `targets` JSON array, so one deploy hits
-  many stacks — **KyotoCore** → lobby + practice + survivalgames; **CheatBreaker** →
-  both lobbies + survivalgames + practice. Container short-ids are resolved live by
-  Pelican UUID (stable), with a hardcoded fallback.
-- **Per-component targets** (host + Pelican UUID + log path) live in each repo's
-  `deploy.yml`. The host/UUID map is in the root `CLAUDE.md`.
-- **No CD:** Web-TebexStore (manual panel paste) and Web-Shared (library).
-
-**Credentials & rollback:**
-- SSH creds live **only on the runner** at `/opt/kyoto-deploy/creds.md` (root 600) —
-  never in GitHub. The `.github` repo is **public**, so its `deploy/` tooling must
-  stay generic (no IPs/UUIDs/creds; those come from the private per-repo callers).
-- Every deploy backs up what it replaces (`.bak-<timestamp>`). Roll back by running
-  the relevant script with `--rollback` on the runner, e.g.
-  `KYOTO_CREDS_FILE=/opt/kyoto-deploy/creds.md python3 /opt/kyoto-deploy/deploy_artifact.py --plugin-name KyotoCore --targets '<json>' --rollback`.
-
-**Going to production:** dev is the live stand-in today. When prod exists (also
-Pelican), add a `production` environment + the live host/UUIDs to each `deploy.yml`
-caller — no tooling changes. Updating the deploy scripts means editing
-`.github/deploy/*.py` **and** re-copying them to the runner's `/opt/kyoto-deploy/`.
-
-### Deploy prerequisites (one-time)
-- Self-hosted runner `kyoto-dev-us` registered **org-level** (Default group) with
-  label `kyoto-deploy`, running as a service on dev-us (`/opt/actions-runner`).
-  (Org runner registration needs `admin:org` → done via the GitHub UI, since `gh`
-  here lacks that scope. Custom runner *groups* need a paid plan; the Default group
-  is fine on Free.)
-- `python3-paramiko` installed on the runner; `/opt/kyoto-deploy/` holds the deploy
-  scripts + `creds.md`.
+**Outstanding prerequisites.** Reconcile private workflow destinations with
+the approved inventory and include full SSR bundles in release archives.
+Run deployment and rollback on dev before publishing. Web-Shared ships via
+its consumers. The store template is installed through the provider panel.
 
 ## One-time setup / prerequisites
 
