@@ -10,6 +10,14 @@ import kyoto_deploy as release
 
 
 class HealthTests(unittest.TestCase):
+    def test_prerendered_routes_do_not_shadow_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "index.html").touch()
+            (root / "history").mkdir()
+            (root / "history/index.html").touch()
+            self.assertEqual(root, deploy_web.web_root(root, False))
+
     def test_api_requires_expected_status_and_body(self):
         self.assertTrue(deploy_service.api_ready('{"success":false,"error":"expired"}\n401\n'))
         for reply in ['Not Found\n404', 'Not authorized\n401', '{"success":false}\n500',
@@ -30,6 +38,7 @@ class HealthTests(unittest.TestCase):
             self.assertEqual(root, deploy_web.web_root(root, False))
             with self.assertRaises(ValueError):
                 deploy_web.web_root(root, True)
+            (root / "index.html").unlink()
             for name in ["one", "two"]:
                 bundle = root / name
                 (bundle / "server").mkdir(parents=True)

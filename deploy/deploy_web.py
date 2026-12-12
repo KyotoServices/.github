@@ -12,11 +12,14 @@ import kyoto_deploy as release
 
 def web_root(root, ssr):
     expected = ["browser/index.csr.html", "server/server.mjs"] if ssr else ["index.html"]
-    candidates = [root] + [p for p in root.iterdir() if p.is_dir()]
-    matches = [p for p in candidates if all((p / name).is_file() for name in expected)]
-    if len(matches) != 1:
-        raise ValueError("Release archive is incomplete or ambiguous for this site")
-    return matches[0]
+    # Static prerendered routes each contain index.html. Never promote one
+    # route to the site root just because the real root was omitted.
+    if all((root / name).is_file() for name in expected):
+        return root
+    contents = list(root.iterdir())
+    if len(contents) == 1 and all((contents[0] / name).is_file() for name in expected):
+        return contents[0]
+    raise ValueError("Release archive is incomplete or ambiguous for this site")
 
 
 def deploy(args, site, source):
