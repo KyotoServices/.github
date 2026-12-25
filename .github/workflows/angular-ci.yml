@@ -32,22 +32,35 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ fromJSON(
+        (github.actor == 'dependabot[bot]' ||
+         (github.event.pull_request &&
+          (github.event.pull_request.head.repo.full_name != github.repository ||
+           github.event.pull_request.user.login == 'dependabot[bot]')))
+        && '["ubuntu-latest"]' || '["self-hosted","Linux","X64","kyoto-ci"]') }}
     steps:
+      # Nested checkouts can leave siblings behind when the next run omits them.
+      - name: Reset job workspace
+        run: |
+          [[ "$PWD" == "$GITHUB_WORKSPACE" && "$PWD" != / ]] || exit 1
+          find . -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          persist-credentials: false
           path: main
 
       - name: Checkout Web-Shared
         if: inputs.shared-lib
         uses: actions/checkout@v4
         with:
+          persist-credentials: false
           repository: KyotoServices/Web-Shared
           path: Web-Shared
           token: ${{ secrets.SIBLING_TOKEN || github.token }}
           ssh-key: ${{ secrets.SIBLING_SSH_KEY }}
-          persist-credentials: false
 
       - name: Set up Node ${{ inputs.node-version }}
         uses: actions/setup-node@v4
@@ -55,9 +68,6 @@ jobs:
           node-version: ${{ inputs.node-version }}
           cache: npm
           cache-dependency-path: main/package-lock.json
-
-      - name: Enable corepack
-        run: corepack enable
 
       - name: Install
         working-directory: main

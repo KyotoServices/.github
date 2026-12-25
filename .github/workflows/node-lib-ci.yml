@@ -19,9 +19,17 @@ concurrency:
 
 jobs:
   validate:
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ fromJSON(
+        (github.actor == 'dependabot[bot]' ||
+         (github.event.pull_request &&
+          (github.event.pull_request.head.repo.full_name != github.repository ||
+           github.event.pull_request.user.login == 'dependabot[bot]')))
+        && '["ubuntu-latest"]' || '["self-hosted","Linux","X64","kyoto-ci"]') }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ inputs.node-version }}

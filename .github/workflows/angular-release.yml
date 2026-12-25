@@ -34,11 +34,24 @@ permissions:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ fromJSON(
+        (github.actor == 'dependabot[bot]' ||
+         (github.event.pull_request &&
+          (github.event.pull_request.head.repo.full_name != github.repository ||
+           github.event.pull_request.user.login == 'dependabot[bot]')))
+        && '["ubuntu-latest"]' || '["self-hosted","Linux","X64","kyoto-ci"]') }}
     steps:
+      # Nested checkouts can leave siblings behind when the next run omits them.
+      - name: Reset job workspace
+        run: |
+          [[ "$PWD" == "$GITHUB_WORKSPACE" && "$PWD" != / ]] || exit 1
+          find . -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          persist-credentials: false
           path: main
           fetch-depth: 0
           fetch-tags: true
@@ -47,11 +60,11 @@ jobs:
         if: inputs.shared-lib
         uses: actions/checkout@v4
         with:
+          persist-credentials: false
           repository: KyotoServices/Web-Shared
           path: Web-Shared
           token: ${{ secrets.SIBLING_TOKEN || github.token }}
           ssh-key: ${{ secrets.SIBLING_SSH_KEY }}
-          persist-credentials: false
 
       - name: Set up Node ${{ inputs.node-version }}
         uses: actions/setup-node@v4
@@ -60,32 +73,42 @@ jobs:
           cache: npm
           cache-dependency-path: main/package-lock.json
 
-      - name: Enable corepack
-        run: corepack enable
-
       - name: Resolve version
         id: ver
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
-          if [ -n "${{ inputs.version }}" ]; then V="${{ inputs.version }}"; else V="${GITHUB_REF_NAME#v}"; fi
+          V="${VERSION:-${GITHUB_REF_NAME#v}}"
+          [[ "$V" =~ ^[0-9][a-zA-Z0-9._+-]*$ ]] ||
+            { echo "::error::Invalid release version"; exit 1; }
           echo "version=$V" >> "$GITHUB_OUTPUT"
           echo "tag=v$V" >> "$GITHUB_OUTPUT"
 
       - name: Install & build
         working-directory: main
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
         run: |
-          npm version "${{ steps.ver.outputs.version }}" --no-git-tag-version --allow-same-version
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
           npm ci
           npm run build
 
       - name: Package
+        env:
+          PACKAGE_NAME: ${{ inputs.package-name }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          DIST_PATH: ${{ inputs.dist-path }}
         run: |
           set -euo pipefail
-          mkdir -p artifacts
-          ZIP="artifacts/${{ inputs.package-name }}-${{ steps.ver.outputs.version }}.zip"
-          if [ ! -d "main/${{ inputs.dist-path }}" ]; then
-            echo "::error::Build output not found at main/${{ inputs.dist-path }}"; exit 1
-          fi
-          ( cd "main/${{ inputs.dist-path }}" && zip -r "$GITHUB_WORKSPACE/$ZIP" . )
+          rm -rf -- artifacts
+          mkdir artifacts
+          [[ "$PACKAGE_NAME" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]] ||
+            { echo "::error::Invalid archive name"; exit 1; }
+          ZIP="artifacts/$PACKAGE_NAME-$VERSION.zip"
+          DIR="$(realpath -e -- "main/$DIST_PATH")"
+          [[ -d "$DIR" && "$DIR" == "$GITHUB_WORKSPACE/main/"* ]] ||
+            { echo "::error::Invalid build directory"; exit 1; }
+          ( cd "$DIR" && zip -r "$GITHUB_WORKSPACE/$ZIP" . )
           ls -la artifacts
 
       - name: Generate patch notes

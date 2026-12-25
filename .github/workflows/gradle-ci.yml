@@ -36,22 +36,47 @@ concurrency:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ fromJSON(
+        (github.actor == 'dependabot[bot]' ||
+         (github.event.pull_request &&
+          (github.event.pull_request.head.repo.full_name != github.repository ||
+           github.event.pull_request.user.login == 'dependabot[bot]')))
+        && '["ubuntu-latest"]' || '["self-hosted","Linux","X64","kyoto-ci"]') }}
     steps:
+      # Nested checkouts can leave siblings behind when the next run omits them.
+      - name: Reset job workspace
+        run: |
+          [[ "$PWD" == "$GITHUB_WORKSPACE" && "$PWD" != / ]] || exit 1
+          find . -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+
+      - name: Prepare Gradle build
+        env:
+          SIBLING_REPO: ${{ inputs.sibling-repo }}
+          SIBLING_PATH: ${{ inputs.sibling-path }}
+        run: |
+          if [[ -n "$SIBLING_REPO" ]]; then
+            [[ "$SIBLING_REPO" =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ &&
+               "$SIBLING_PATH" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ && "$SIBLING_PATH" != main ]] ||
+              { echo "::error::Invalid sibling checkout"; exit 1; }
+          fi
+          echo "GRADLE_USER_HOME=$RUNNER_TEMP/gradle-home" >> "$GITHUB_ENV"
+
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          persist-credentials: false
           path: main
 
       - name: Checkout sibling repo
         if: inputs.sibling-repo != ''
         uses: actions/checkout@v4
         with:
+          persist-credentials: false
           repository: ${{ inputs.sibling-repo }}
           path: ${{ inputs.sibling-path }}
           token: ${{ secrets.SIBLING_TOKEN || github.token }}
           ssh-key: ${{ secrets.SIBLING_SSH_KEY }}
-          persist-credentials: false
 
       - name: Set up JDK ${{ inputs.java-version }}
         uses: actions/setup-java@v4
@@ -64,9 +89,17 @@ jobs:
 
       - name: Build
         working-directory: main
+        env:
+          BUILD_TASK: ${{ inputs.build-task }}
         run: |
           chmod +x ./gradlew
-          ./gradlew ${{ inputs.build-task }} --no-daemon --stacktrace
+          read -ra tasks <<< "$BUILD_TASK"
+          (( ${#tasks[@]} > 0 )) || exit 1
+          for task in "${tasks[@]}"; do
+            [[ "$task" =~ ^[a-zA-Z0-9_:][a-zA-Z0-9_:.-]*$ ]] ||
+              { echo "::error::Invalid Gradle task"; exit 1; }
+          done
+          ./gradlew "${tasks[@]}" --no-daemon --stacktrace
 
       # Gradle's console reporter prints only the exception class and source line;
       # the actual failure message lives in the HTML/XML reports. Without these the

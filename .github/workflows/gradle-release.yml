@@ -44,11 +44,36 @@ permissions:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ fromJSON(
+        (github.actor == 'dependabot[bot]' ||
+         (github.event.pull_request &&
+          (github.event.pull_request.head.repo.full_name != github.repository ||
+           github.event.pull_request.user.login == 'dependabot[bot]')))
+        && '["ubuntu-latest"]' || '["self-hosted","Linux","X64","kyoto-ci"]') }}
     steps:
+      # Nested checkouts can leave siblings behind when the next run omits them.
+      - name: Reset job workspace
+        run: |
+          [[ "$PWD" == "$GITHUB_WORKSPACE" && "$PWD" != / ]] || exit 1
+          find . -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+
+      - name: Prepare Gradle build
+        env:
+          SIBLING_REPO: ${{ inputs.sibling-repo }}
+          SIBLING_PATH: ${{ inputs.sibling-path }}
+        run: |
+          if [[ -n "$SIBLING_REPO" ]]; then
+            [[ "$SIBLING_REPO" =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ &&
+               "$SIBLING_PATH" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ && "$SIBLING_PATH" != main ]] ||
+              { echo "::error::Invalid sibling checkout"; exit 1; }
+          fi
+          echo "GRADLE_USER_HOME=$RUNNER_TEMP/gradle-home" >> "$GITHUB_ENV"
+
       - name: Checkout
         uses: actions/checkout@v4
         with:
+          persist-credentials: false
           path: main
           fetch-depth: 0
           fetch-tags: true
@@ -57,6 +82,7 @@ jobs:
         if: inputs.sibling-repo != ''
         uses: actions/checkout@v4
         with:
+          persist-credentials: false
           repository: ${{ inputs.sibling-repo }}
           path: ${{ inputs.sibling-path }}
           token: ${{ secrets.SIBLING_TOKEN || github.token }}
@@ -72,47 +98,69 @@ jobs:
 
       - name: Resolve version
         id: ver
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
-          if [ -n "${{ inputs.version }}" ]; then
-            V="${{ inputs.version }}"
-          else
-            V="${GITHUB_REF_NAME#v}"
-          fi
+          V="${VERSION:-${GITHUB_REF_NAME#v}}"
+          [[ "$V" =~ ^[0-9][a-zA-Z0-9._+-]*$ ]] ||
+            { echo "::error::Invalid release version"; exit 1; }
           echo "version=$V" >> "$GITHUB_OUTPUT"
           echo "tag=v$V" >> "$GITHUB_OUTPUT"
           echo "Releasing version $V"
 
       - name: Build artifact
         working-directory: main
+        env:
+          ARTIFACT_TASK: ${{ inputs.artifact-task }}
+          VERSION: ${{ steps.ver.outputs.version }}
         run: |
           chmod +x ./gradlew
-          ./gradlew ${{ inputs.artifact-task }} \
-            -Pversion=${{ steps.ver.outputs.version }} \
-            -PreleaseVersion=${{ steps.ver.outputs.version }} \
+          read -ra tasks <<< "$ARTIFACT_TASK"
+          (( ${#tasks[@]} > 0 )) || exit 1
+          for task in "${tasks[@]}"; do
+            [[ "$task" =~ ^[a-zA-Z0-9_:][a-zA-Z0-9_:.-]*$ ]] ||
+              { echo "::error::Invalid Gradle task"; exit 1; }
+          done
+          ./gradlew "${tasks[@]}" \
+            "-Pversion=$VERSION" \
+            "-PreleaseVersion=$VERSION" \
             --no-daemon --stacktrace
 
       - name: Stage artifacts
         id: stage
+        env:
+          PACKAGE_AS_TAR: ${{ inputs.package-as-tar }}
+          INSTALL_DIR: ${{ inputs.install-dir }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          ARTIFACT_GLOB: ${{ inputs.artifact-glob }}
         run: |
           set -euo pipefail
-          mkdir -p artifacts
-          if [ "${{ inputs.package-as-tar }}" = "true" ]; then
-            DIR="main/${{ inputs.install-dir }}"
-            BASE="$(basename "${{ inputs.install-dir }}")"
+          rm -rf -- artifacts
+          mkdir artifacts
+          if [ "$PACKAGE_AS_TAR" = "true" ]; then
+            DIR="$(realpath -e -- "main/$INSTALL_DIR")"
+            [[ -d "$DIR" && "$DIR" == "$GITHUB_WORKSPACE/main/"* ]] ||
+              { echo "::error::Invalid build directory"; exit 1; }
+            BASE="$(basename "$DIR")"
             PARENT="$(dirname "$DIR")"
-            tar -C "$PARENT" -czf "artifacts/${BASE}-${{ steps.ver.outputs.version }}.tar.gz" "$BASE"
+            tar -C "$PARENT" -czf "artifacts/${BASE}-$VERSION.tar.gz" -- "$BASE"
           else
-            shopt -s nullglob
+            [[ "$ARTIFACT_GLOB" != /* && "/$ARTIFACT_GLOB/" != */../* ]] ||
+              { echo "::error::Invalid artifact glob"; exit 1; }
+            shopt -s nullglob globstar
+            IFS=''
             found=0
-            for f in main/${{ inputs.artifact-glob }}; do
+            for f in main/$ARTIFACT_GLOB; do
               case "$f" in
                 *-sources.jar|*-javadoc.jar|*-plain.jar) continue ;;
               esac
-              cp "$f" artifacts/
+              [[ -f "$f" && "$(realpath -e -- "$f")" == "$GITHUB_WORKSPACE/main/"* ]] ||
+                { echo "::error::Invalid artifact path"; exit 1; }
+              cp -- "$f" artifacts/
               found=1
             done
             if [ "$found" -eq 0 ]; then
-              echo "::error::No artifacts matched main/${{ inputs.artifact-glob }}"
+              echo "::error::No artifacts matched main/$ARTIFACT_GLOB"
               exit 1
             fi
           fi

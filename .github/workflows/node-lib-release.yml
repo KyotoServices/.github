@@ -16,10 +16,17 @@ permissions:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ fromJSON(
+        (github.actor == 'dependabot[bot]' ||
+         (github.event.pull_request &&
+          (github.event.pull_request.head.repo.full_name != github.repository ||
+           github.event.pull_request.user.login == 'dependabot[bot]')))
+        && '["ubuntu-latest"]' || '["self-hosted","Linux","X64","kyoto-ci"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
           fetch-depth: 0
           fetch-tags: true
       - uses: actions/setup-node@v4
@@ -28,16 +35,23 @@ jobs:
 
       - name: Resolve version
         id: ver
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
-          if [ -n "${{ inputs.version }}" ]; then V="${{ inputs.version }}"; else V="${GITHUB_REF_NAME#v}"; fi
+          V="${VERSION:-${GITHUB_REF_NAME#v}}"
+          [[ "$V" =~ ^[0-9][a-zA-Z0-9._+-]*$ ]] ||
+            { echo "::error::Invalid release version"; exit 1; }
           echo "version=$V" >> "$GITHUB_OUTPUT"
           echo "tag=v$V" >> "$GITHUB_OUTPUT"
 
       - name: Pack
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
         run: |
           set -euo pipefail
-          npm version "${{ steps.ver.outputs.version }}" --no-git-tag-version --allow-same-version
-          mkdir -p artifacts
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          rm -rf -- artifacts
+          mkdir artifacts
           npm pack --pack-destination artifacts
           ls -la artifacts
 

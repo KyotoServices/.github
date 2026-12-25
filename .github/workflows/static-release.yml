@@ -17,25 +17,42 @@ permissions:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    runs-on: >-
+      ${{ fromJSON(
+        (github.actor == 'dependabot[bot]' ||
+         (github.event.pull_request &&
+          (github.event.pull_request.head.repo.full_name != github.repository ||
+           github.event.pull_request.user.login == 'dependabot[bot]')))
+        && '["ubuntu-latest"]' || '["self-hosted","Linux","X64","kyoto-ci"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
           fetch-depth: 0
           fetch-tags: true
 
       - name: Resolve version
         id: ver
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
-          if [ -n "${{ inputs.version }}" ]; then V="${{ inputs.version }}"; else V="${GITHUB_REF_NAME#v}"; fi
+          V="${VERSION:-${GITHUB_REF_NAME#v}}"
+          [[ "$V" =~ ^[0-9][a-zA-Z0-9._+-]*$ ]] ||
+            { echo "::error::Invalid release version"; exit 1; }
           echo "version=$V" >> "$GITHUB_OUTPUT"
           echo "tag=v$V" >> "$GITHUB_OUTPUT"
 
       - name: Package site
+        env:
+          ARTIFACT_NAME: ${{ inputs.artifact-name }}
+          VERSION: ${{ steps.ver.outputs.version }}
         run: |
           set -euo pipefail
-          mkdir -p artifacts
-          ZIP="$GITHUB_WORKSPACE/artifacts/${{ inputs.artifact-name }}-${{ steps.ver.outputs.version }}.zip"
+          rm -rf -- artifacts
+          mkdir artifacts
+          [[ "$ARTIFACT_NAME" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]] ||
+            { echo "::error::Invalid archive name"; exit 1; }
+          ZIP="$GITHUB_WORKSPACE/artifacts/$ARTIFACT_NAME-$VERSION.zip"
           # Zip the published site, excluding VCS/CI metadata and the changelog.
           zip -r "$ZIP" . \
             -x ".git/*" ".github/*" "CHANGELOG.md" "artifacts/*" "README.md"
