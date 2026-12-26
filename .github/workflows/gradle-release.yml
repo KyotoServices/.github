@@ -68,7 +68,10 @@ jobs:
                "$SIBLING_PATH" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ && "$SIBLING_PATH" != main ]] ||
               { echo "::error::Invalid sibling checkout"; exit 1; }
           fi
-          echo "GRADLE_USER_HOME=$RUNNER_TEMP/gradle-home" >> "$GITHUB_ENV"
+          # The self-hosted runner keeps its own persistent Gradle home on disk.
+          if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then
+            echo "GRADLE_USER_HOME=$RUNNER_TEMP/gradle-home" >> "$GITHUB_ENV"
+          fi
 
       - name: Checkout
         uses: actions/checkout@v4
@@ -95,6 +98,8 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-disabled: ${{ runner.environment == 'self-hosted' }}
 
       - name: Resolve version
         id: ver
